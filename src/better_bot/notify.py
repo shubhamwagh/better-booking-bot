@@ -20,11 +20,22 @@ def send(subject: str, body: str, tags: str = "", priority: str = "default", cli
     _send_mail(subject, body)
 
 
+# ntfy's default server-side message-size-limit is 4096 bytes - a Playwright
+# `expect(...).to_be_enabled()` timeout error includes the full page
+# accessibility-tree dump (easily tens of KB), which blows past that and
+# gets the whole push rejected with 400 Bad Request. Truncate only the ntfy
+# copy; the emailed body (_send_mail) is unaffected and keeps the full text.
+_NTFY_BODY_LIMIT = 3_000
+
+
 def _send_ntfy(subject: str, body: str, tags: str, priority: str, click: str) -> None:
     settings = NtfySettings()
     if not (settings.ntfy_url and settings.ntfy_topic and settings.ntfy_token):
         log.debug("NTFY_URL/NTFY_TOPIC/NTFY_TOKEN not set - skipping push, logged only")
         return
+
+    if len(body) > _NTFY_BODY_LIMIT:
+        body = body[:_NTFY_BODY_LIMIT] + "\n… (truncated, see pod logs/email for full error)"
 
     headers = {
         "Authorization": f"Bearer {settings.ntfy_token}",

@@ -47,6 +47,17 @@ BOOKINGS_BASE = "https://bookings.better.org.uk"
 
 log = logging.getLogger(__name__)
 
+# "Confirm booking" is what the final-step button is actually labeled when
+# credit fully covers the cost - the other three variants cover card payment.
+# A real incident (2026-11-30): this button text was missing here, so every
+# credit-covered checkout stalled on expect(...).to_be_enabled() and the
+# cancellation watch retried forever without ever completing the booking.
+PAY_BUTTON_SELECTOR = (
+    'button[aria-label="Pay now"], button:has-text("Pay now"), '
+    'button:has-text("Pay £"), button:has-text("Continue"), '
+    'button:has-text("Confirm booking")'
+)
+
 # The floor under _wait_for_confirmation()'s own budget, applied on top of
 # whatever's left on the shared Deadline. This is the highest-stakes step -
 # money may already have moved - so it always gets a fair chance to observe
@@ -306,10 +317,7 @@ def run_checkout(session: CheckoutSession, card: CardDetails, timeout_s: int = 6
     pay_clicked = False
     try:
         log.info("Clicking Pay / Continue…")
-        pay_btn = page.locator(
-            'button[aria-label="Pay now"], button:has-text("Pay now"), '
-            'button:has-text("Pay £"), button:has-text("Continue")'
-        ).first
+        pay_btn = page.locator(PAY_BUTTON_SELECTOR).first
         expect(pay_btn).to_be_enabled(timeout=deadline.remaining_ms(cap_ms=15_000))
         pay_btn.click(timeout=deadline.remaining_ms(cap_ms=10_000))
         pay_clicked = True
