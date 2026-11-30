@@ -460,6 +460,7 @@ def _targets_table(targets: list[dict]) -> str:
 <td class="slug">{html.escape(t["venue_slug"])} / {html.escape(t["activity_slug"])}</td>
 <td>{html.escape(t["target_time"])}</td>
 <td>{t.get("days_ahead", 7)}d / {t.get("release_hour", 21)}:00</td>
+<td>{t.get("people", 1)}</td>
 <td>{badge}</td>
 <td class="actions">
 <form class="inline" method="post" action="/targets/{url_name}/toggle"><button>{ICON_POWER}{"disable" if enabled else "enable"}</button></form>
@@ -470,7 +471,7 @@ def _targets_table(targets: list[dict]) -> str:
 <h2>{ICON_LIST} Targets</h2>
 <div class="table-wrap">
 <table>
-<tr><th>name</th><th>venue / activity</th><th>time</th><th>opens</th><th>status</th><th></th></tr>
+<tr><th>name</th><th>venue / activity</th><th>time</th><th>opens</th><th>people</th><th>status</th><th></th></tr>
 {"".join(rows)}
 </table>
 </div>
@@ -499,6 +500,7 @@ def _add_form(error: str | None = None) -> str:
 <div><label>Session time (24h)</label><select id="time_select" name="target_time" required disabled><option value="">Select venue, activity &amp; day first</option></select></div>
 <div><label>Days ahead slot opens</label><select name="days_ahead">{days_ahead_options}</select></div>
 <div><label>Release hour (local)</label><select name="release_hour">{release_hour_options}</select></div>
+<div><label>People</label><input type="number" name="people" value="1" min="1" max="8"></div>
 </div>
 <button type="submit" class="primary">{ICON_PLUS} Add target</button>
 </form>
@@ -687,6 +689,7 @@ def add_target(
     target_time: str = Form(...),
     days_ahead: int = Form(...),
     release_hour: int = Form(...),
+    people: int = Form(1),
 ):
     config = load_config()
     targets = config.setdefault("targets", [])
@@ -700,6 +703,8 @@ def add_target(
         return error("target_time must be HH:MM, 24h")
     if not (0 <= release_hour <= 23):
         return error("release_hour must be 0-23")
+    if not (1 <= people <= 8):
+        return error("people must be 1-8")
 
     name = _auto_target_name(venue_slug, activity_slug, weekday, target_time)
     existing_names = {t["name"] for t in targets}
@@ -717,6 +722,7 @@ def add_target(
             "target_time": target_time,
             "days_ahead": days_ahead,
             "release_hour": release_hour,
+            "people": people,
             "cron": build_cron(weekday, release_hour),
             "enabled": True,
         }
