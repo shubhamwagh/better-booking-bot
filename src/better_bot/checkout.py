@@ -47,11 +47,8 @@ BOOKINGS_BASE = "https://bookings.better.org.uk"
 
 log = logging.getLogger(__name__)
 
-# "Confirm booking" is what the final-step button is actually labeled when
-# credit fully covers the cost - the other three variants cover card payment.
-# A real incident (2026-11-30): this button text was missing here, so every
-# credit-covered checkout stalled on expect(...).to_be_enabled() and the
-# cancellation watch retried forever without ever completing the booking.
+# "Confirm booking" is the label when credit fully covers the cost - missing
+# it stalled every such checkout forever on expect(...).to_be_enabled().
 PAY_BUTTON_SELECTOR = (
     'button[aria-label="Pay now"], button:has-text("Pay now"), '
     'button:has-text("Pay £"), button:has-text("Continue"), '

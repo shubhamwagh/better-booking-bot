@@ -20,11 +20,8 @@ def send(subject: str, body: str, tags: str = "", priority: str = "default", cli
     _send_mail(subject, body)
 
 
-# ntfy's default server-side message-size-limit is 4096 bytes - a Playwright
-# `expect(...).to_be_enabled()` timeout error includes the full page
-# accessibility-tree dump (easily tens of KB), which blows past that and
-# gets the whole push rejected with 400 Bad Request. Truncate only the ntfy
-# copy; the emailed body (_send_mail) is unaffected and keeps the full text.
+# ntfy's 4096-byte message limit rejects a full Playwright accessibility-tree
+# dump outright - truncate only the ntfy copy, email keeps the full text.
 _NTFY_BODY_LIMIT = 3_000
 
 
