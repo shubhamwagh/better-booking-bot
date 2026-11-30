@@ -270,6 +270,27 @@ class CheckoutWarmer:
 # ------------------------------------------------------------------
 
 
+def _add_extra_attendees(
+    api: BetterAPI, slot: Slot, occurrence: OccurrenceDetails, people: int, first_item: CartItem
+) -> list[CartItem]:
+    """Add (people - 1) more tickets for the same slot, confirmed live that
+    Better's cart accepts this under one account. Not time-critical - only
+    called after the first ticket is already secured - so plain sequential
+    calls are fine; no concurrency to race here."""
+    items = [first_item]
+    for _ in range(people - 1):
+        items.append(api.cart_add(slot, occurrence))
+    return items
+
+
+def _remove_cart_items(api: BetterAPI, items: list[CartItem]) -> None:
+    for item in items:
+        try:
+            api.cart_remove(item.cart_item_id)
+        except Exception:
+            pass
+
+
 def _book_slot(
     api: BetterAPI,
     target: dict,
@@ -285,9 +306,15 @@ def _book_slot(
     """
     log.info(f"Slot found: {slot.id} spaces={slot.spaces}")
     occurrence = api.get_occurrence_details(slot.id)
+    people = int(target.get("people", 1))
 
     cart_item = api.cart_add(slot, occurrence)
-    _finish_checkout(api, target, cart_item, session_date, card, headless)
+    try:
+        cart_items = _add_extra_attendees(api, slot, occurrence, people, cart_item) if people > 1 else [cart_item]
+    except Exception:
+        _remove_cart_items(api, [cart_item])
+        raise
+    _finish_checkout(api, target, cart_items, session_date, card, headless)
 
 
 def _check_already_booked(api: BetterAPI, target: dict, session_date: date) -> str | None:
@@ -312,23 +339,29 @@ def _check_already_booked(api: BetterAPI, target: dict, session_date: date) -> s
 def _finish_checkout(
     api: BetterAPI,
     target: dict,
-    cart_item: CartItem,
+    cart_items: list[CartItem],
     session_date: date,
     card: CardDetails,
     headless: bool = True,
     warmer: CheckoutWarmer | None = None,
 ) -> None:
-    """Cart -> payment -> confirmation for an item already held in the cart.
+    """Cart -> payment -> confirmation for item(s) already held in the cart.
 
-    Split from _book_slot so the release-time strike, which arrives with a
-    cart item already won, can finish without repeating any lookups. If a
-    CheckoutWarmer is given (the release-time strike path), hands off to its
-    already-open browser session instead of cold-starting one here.
+    Takes a list, not a single item, so a multi-attendee booking (target's
+    "people" > 1) pays for every ticket in one checkout - confirmed live that
+    Better's own checkout already pays for the whole basket, not just one
+    line item, so no change was needed there, only here and in cart_remove
+    cleanup. Split from _book_slot so the release-time strike, which arrives
+    with cart item(s) already won, can finish without repeating any lookups.
+    If a CheckoutWarmer is given (the release-time strike path), hands off to
+    its already-open browser session instead of cold-starting one here.
     """
     name = target["name"]
     target_time = target["target_time"]
+    total_pence = sum(i.price_pence for i in cart_items)
 
-    log.info(f"Added to cart: {cart_item.name}  £{cart_item.price_pence / 100:.2f}")
+    for item in cart_items:
+        log.info(f"Added to cart: {item.name}  £{item.price_pence / 100:.2f}")
 
     try:
         if warmer is not None:
@@ -344,7 +377,7 @@ def _finish_checkout(
                 f"Booking confirmed!\n\n"
                 f"Activity: {name}\n"
                 f"Session:  {session_date} {target_time}\n"
-                f"Price:    £{cart_item.price_pence / 100:.2f}\n"
+                f"Price:    £{total_pence / 100:.2f}\n"
                 f"Ref:      {ref}"
             ),
             tags="tada",
@@ -360,10 +393,7 @@ def _finish_checkout(
         # the booking actually went through before deciding anything, and
         # if it's still unresolved, stop - do not let the caller (run_target
         # / the cancellation watch) treat this as safe to retry.
-        try:
-            api.cart_remove(cart_item.cart_item_id)
-        except Exception:
-            pass
+        _remove_cart_items(api, cart_items)
 
         booking_id = _check_already_booked(api, target, session_date)
         if booking_id:
@@ -374,7 +404,7 @@ def _finish_checkout(
                     f"Booking confirmed - recovered after an ambiguous checkout result.\n\n"
                     f"Activity: {name}\n"
                     f"Session:  {session_date} {target_time}\n"
-                    f"Price:    £{cart_item.price_pence / 100:.2f}\n"
+                    f"Price:    £{total_pence / 100:.2f}\n"
                     f"Booking ID: {booking_id}"
                 ),
                 tags="tada",
@@ -401,10 +431,7 @@ def _finish_checkout(
         record_status(name, "payment_ambiguous", session_date, target_time, detail=str(exc))
         raise
     except Exception as exc:
-        try:
-            api.cart_remove(cart_item.cart_item_id)
-        except Exception:
-            pass
+        _remove_cart_items(api, cart_items)
         log.error(f"Checkout failed: {exc}")
         notify(
             subject=f"Booking failed: {name}",
@@ -422,6 +449,7 @@ def run_target(target: dict, username: str, password: str, card: CardDetails, he
     target_time = target["target_time"]  # e.g. "19:30"
     days_ahead = int(target.get("days_ahead", 7))
     release_hour = int(target.get("release_hour", 21))
+    people = int(target.get("people", 1))
 
     session_date = venue_today() + timedelta(days=days_ahead)
     release_at = release_instant(release_hour)
@@ -449,7 +477,16 @@ def run_target(target: dict, username: str, password: str, card: CardDetails, he
                 warmer = CheckoutWarmer(token, headless=headless)
                 cart_item = _strike(api, armed, release_at)
                 if cart_item is not None:
-                    _finish_checkout(api, target, cart_item, session_date, card, headless, warmer=warmer)
+                    try:
+                        cart_items = (
+                            _add_extra_attendees(api, armed.slot, armed.occurrence, people, cart_item)
+                            if people > 1
+                            else [cart_item]
+                        )
+                    except Exception:
+                        _remove_cart_items(api, [cart_item])
+                        raise
+                    _finish_checkout(api, target, cart_items, session_date, card, headless, warmer=warmer)
                     return
                 warmer.abandon()
                 log.warning(f"{name}: strike window closed without a cart - falling back to polling")
