@@ -239,6 +239,34 @@ def test_cart_add_returns_cart_item():
 
 
 @respx.mock
+def test_cart_add_returns_newly_added_item_not_first_in_basket():
+    """Real bug: the response lists the WHOLE basket, not just this call's
+    item - a second add into a non-empty basket returned the pre-existing
+    item (always items[0]) instead of the one just added."""
+    respx.get(f"{BASE}/auth/user").mock(return_value=httpx.Response(200, json={"data": {"membership_user": {"id": 1}}}))
+    respx.post(f"{BASE}/activities/cart/add").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "items": [
+                        {"id": 55, "name": "Pickleball Drop-in", "price": {"raw": 600}},
+                        {"id": 56, "name": "Pickleball Drop-in", "price": {"raw": 600}},
+                    ]
+                }
+            },
+        )
+    )
+    api = BetterAPI()
+    api.fetch_membership_user_id()
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=2, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+    item = api.cart_add(slot, occ)
+    assert item.cart_item_id == 56
+    api.close()
+
+
+@respx.mock
 def test_cart_add_without_membership_raises():
     api = BetterAPI()
     slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=2, composite_key="ck")

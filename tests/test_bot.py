@@ -20,7 +20,9 @@ from better_bot.bot import (
     VENUE_TZ,
     Armed,
     CheckoutWarmer,
+    _add_extra_attendees,
     _prearm,
+    _remove_cart_items,
     _strike,
     _wait_for_slot,
     already_secured,
@@ -510,6 +512,50 @@ def test_strike_releases_duplicate_cart_items():
     (removed,) = api.cart_remove.call_args.args
     assert removed != item.cart_item_id
     assert {removed, item.cart_item_id} == {11, 12}
+
+
+# ------------------------------------------------------------------
+# multi-attendee ("people" > 1) cart handling
+# ------------------------------------------------------------------
+
+
+def test_add_extra_attendees_adds_people_minus_one_more_tickets():
+    api = MagicMock()
+    api.cart_add.side_effect = [
+        CartItem(cart_item_id=2, name="Pickleball", price_pence=420),
+        CartItem(cart_item_id=3, name="Pickleball", price_pence=420),
+    ]
+    first = CartItem(cart_item_id=1, name="Pickleball", price_pence=420)
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+
+    items = _add_extra_attendees(api, slot, occ, people=3, first_item=first)
+
+    assert [i.cart_item_id for i in items] == [1, 2, 3]
+    assert api.cart_add.call_count == 2
+
+
+def test_add_extra_attendees_with_people_one_adds_nothing():
+    api = MagicMock()
+    first = CartItem(cart_item_id=1, name="Pickleball", price_pence=420)
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+
+    items = _add_extra_attendees(api, slot, occ, people=1, first_item=first)
+
+    assert items == [first]
+    api.cart_add.assert_not_called()
+
+
+def test_remove_cart_items_removes_every_item_even_if_one_fails():
+    api = MagicMock()
+    api.cart_remove.side_effect = [None, RuntimeError("boom"), None]
+    items = [CartItem(cart_item_id=i, name="x", price_pence=100) for i in (1, 2, 3)]
+
+    _remove_cart_items(api, items)
+
+    assert api.cart_remove.call_count == 3
+    assert [c.args[0] for c in api.cart_remove.call_args_list] == [1, 2, 3]
 
 
 # ------------------------------------------------------------------

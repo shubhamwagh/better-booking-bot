@@ -232,7 +232,11 @@ class BetterAPI:
         items = resp["data"]["items"]
         if not items:
             raise BetterAPIError(200, "Cart add succeeded but no items returned")
-        item = items[0]
+        # The response lists the WHOLE basket, not just what this call added -
+        # items[0] silently returned a pre-existing item once the basket held
+        # more than one (confirmed live). ids are assigned sequentially, so the
+        # just-added item is always the highest one in the response.
+        item = max(items, key=lambda i: i["id"])
         return CartItem(
             cart_item_id=item["id"],
             name=item["name"],
