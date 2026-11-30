@@ -7,7 +7,7 @@ import time
 import pytest
 from pydantic import ValidationError
 
-from better_bot.checkout import CardDetails, Deadline, PaymentAmbiguousError
+from better_bot.checkout import PAY_BUTTON_SELECTOR, CardDetails, Deadline, PaymentAmbiguousError
 
 
 class TestCardDetails:
@@ -104,3 +104,18 @@ class TestPaymentAmbiguousError:
         elsewhere shouldn't silently swallow it either) still see it as an
         error, never as some unrelated exception hierarchy."""
         assert issubclass(PaymentAmbiguousError, RuntimeError)
+
+
+class TestPayButtonSelector:
+    """Real incident (2026-11-30): a credit-covered checkout's final button
+    is labeled "Confirm booking", not any Pay-flavored text - the selector
+    missed it and every such checkout stalled forever on
+    expect(...).to_be_enabled(), with the cancellation watch retrying every
+    3 minutes without ever completing the booking."""
+
+    @pytest.mark.parametrize(
+        "button_text",
+        ["Pay now", "Pay £", "Continue", "Confirm booking"],
+    )
+    def test_selector_covers_every_known_final_step_label(self, button_text):
+        assert f'has-text("{button_text}")' in PAY_BUTTON_SELECTOR
