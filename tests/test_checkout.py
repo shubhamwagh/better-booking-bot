@@ -107,11 +107,8 @@ class TestPaymentAmbiguousError:
 
 
 class TestPayButtonSelector:
-    """Real incident (2026-11-30): a credit-covered checkout's final button
-    is labeled "Confirm booking", not any Pay-flavored text - the selector
-    missed it and every such checkout stalled forever on
-    expect(...).to_be_enabled(), with the cancellation watch retrying every
-    3 minutes without ever completing the booking."""
+    """Credit-covered checkout's final button is "Confirm booking", not any
+    Pay-flavored text - the selector missed it and stalled forever."""
 
     @pytest.mark.parametrize(
         "button_text",
