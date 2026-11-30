@@ -9,8 +9,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
-# Copy dependency files first for layer caching
-COPY pyproject.toml uv.lock ./
+# .python-version pins uv's interpreter - without it, uv's newest-match drifted
+# 3.14 -> 3.15 between builds and broke Playwright's driver (segfault).
+COPY pyproject.toml uv.lock .python-version ./
 
 # Install dependencies (no dev, no editable, sync from lockfile)
 RUN uv sync --frozen --no-dev --no-install-project
