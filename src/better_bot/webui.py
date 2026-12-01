@@ -781,17 +781,29 @@ def cancel_booking(name: str) -> RedirectResponse:
     try:
         session_date = date.fromisoformat(entry["session_date"])
         settings = Settings()
+        # Better's own slot listing only ever surfaces ONE of our bookings for
+        # a given session at a time - a multi-attendee target (people > 1)
+        # holds several real, distinct bookings, and cancelling the one
+        # shown reveals the next. Loop until the slot genuinely shows no
+        # booking_id left, capped at `people` iterations (plus one spare) so
+        # a real API fault can't spin forever instead of surfacing an error.
+        people = int(target.get("people", 1))
+        cancelled_ids: list[str] = []
         with BetterAPI() as api:
             api.login(settings.better_username, settings.better_password)
-            slots = api.get_slots(target["venue_slug"], target["activity_slug"], session_date)
-            slot = next((s for s in slots if s.starts_at == target["target_time"] and s.booking_id), None)
-            if slot is None or slot.booking_id is None:
-                raise BetterAPIError(404, "No booking found for this session - may already be cancelled")
-            api.cancel_booking(slot.booking_id)
+            for _ in range(people + 1):
+                slots = api.get_slots(target["venue_slug"], target["activity_slug"], session_date)
+                slot = next((s for s in slots if s.starts_at == target["target_time"] and s.booking_id), None)
+                if slot is None or slot.booking_id is None:
+                    break
+                api.cancel_booking(slot.booking_id)
+                cancelled_ids.append(str(slot.booking_id))
+        if not cancelled_ids:
+            raise BetterAPIError(404, "No booking found for this session - may already be cancelled")
         status[name] = {
             **entry,
             "status": "cancelled",
-            "detail": "cancelled from web UI",
+            "detail": f"cancelled from web UI ({len(cancelled_ids)} booking(s): {', '.join(cancelled_ids)})",
             "ran_at": datetime.now(UTC).isoformat(),
         }
         save_status(status)
