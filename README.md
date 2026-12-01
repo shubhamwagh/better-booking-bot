@@ -118,12 +118,19 @@ targets:
     target_time: "19:30"
     days_ahead: 7
     release_hour: 21
+    people: 2             # optional, default 1 - books this many tickets for the same slot
     cron: "57 20 * * 1"   # fire at 20:57 Monday (3 mins before slots open)
     enabled: true
 ```
 
 Find `venue_slug` and `activity_slug` from the URL on the Better website:
 `https://bookings.better.org.uk/location/{venue_slug}/activity/{activity_slug}/...`
+
+`people` books multiple tickets for the same slot under one account in a single checkout -
+confirmed that Better's cart accepts this, and the bot pays for all of them in one transaction.
+Ticket pricing can differ per attendee (Better prices the 1st ticket differently from every one
+after it), so the bot reads back the real basket total rather than assuming a flat per-person
+price.
 
 ### Phone notifications - `.env` (optional)
 
