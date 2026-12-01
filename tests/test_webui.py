@@ -209,6 +209,63 @@ class TestCancelRoute:
         assert load_status()["My Target"]["status"] == "booked"
 
 
+class TestCancelOneRoute:
+    def test_cancels_one_booking_and_stays_booked_when_others_remain(self):
+        session_date = date.today() + timedelta(days=5)
+        _record("My Target", "booked", session_date, detail="https://booking-confirmed/1")
+        config = load_config()
+        config["targets"][0]["people"] = 3
+        save_config(config)
+        api = MagicMock()
+        api.__enter__.return_value = api
+        api.__exit__.return_value = False
+        api.get_slots.side_effect = [
+            [_make_slot("19:30", "BOOK", booking_id=1001)],  # found, cancel this one
+            [_make_slot("19:30", "BOOK", booking_id=1002)],  # re-check: one still remains
+        ]
+
+        with patch("better_bot.webui.BetterAPI", return_value=api):
+            r = client.post("/targets/My%20Target/cancel-one", follow_redirects=False)
+
+        assert r.status_code == 303
+        api.cancel_booking.assert_called_once_with(1001)
+        entry = load_status()["My Target"]
+        assert entry["status"] == "booked"  # not fully cancelled - others remain
+        assert "1001" in entry["detail"]
+
+    def test_cancels_last_booking_and_flips_to_cancelled(self):
+        session_date = date.today() + timedelta(days=5)
+        _record("My Target", "booked", session_date, detail="https://booking-confirmed/1")
+        api = MagicMock()
+        api.__enter__.return_value = api
+        api.__exit__.return_value = False
+        api.get_slots.side_effect = [
+            [_make_slot("19:30", "BOOK", booking_id=1001)],
+            [_make_slot("19:30", "BOOK", booking_id=None)],  # re-check: nothing left
+        ]
+
+        with patch("better_bot.webui.BetterAPI", return_value=api):
+            client.post("/targets/My%20Target/cancel-one", follow_redirects=False)
+
+        entry = load_status()["My Target"]
+        assert entry["status"] == "cancelled"
+        assert "1001" in entry["detail"]
+
+    def test_no_booking_found_leaves_status_untouched(self):
+        session_date = date.today() + timedelta(days=5)
+        _record("My Target", "booked", session_date, detail="ref")
+        api = MagicMock()
+        api.__enter__.return_value = api
+        api.__exit__.return_value = False
+        api.get_slots.return_value = [_make_slot("19:30", "BOOK", booking_id=None)]
+
+        with patch("better_bot.webui.BetterAPI", return_value=api):
+            client.post("/targets/My%20Target/cancel-one", follow_redirects=False)
+
+        api.cancel_booking.assert_not_called()
+        assert load_status()["My Target"]["status"] == "booked"
+
+
 # ------------------------------------------------------------------
 # toggle / delete
 # ------------------------------------------------------------------

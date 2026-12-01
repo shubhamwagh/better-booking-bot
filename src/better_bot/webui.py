@@ -394,11 +394,22 @@ def _status_page(targets: list[dict], status: dict) -> str:
             result = f'<span class="history-status {key}"{title}>{icon}{label}</span>'
             when = html.escape(_relative_time(entry.get("ran_at", "")))
         if secured_for_this_session:
-            action = (
+            cancel_all = (
                 f'<form class="inline" method="post" action="/targets/{url_name}/cancel" '
                 f"onsubmit=\"return confirm('Cancel the real booking for {name}?')\">"
                 f'<button class="danger">{ICON_X}cancel booking</button></form>'
             )
+            people = t.get("people", 1)
+            cancel_one = (
+                (
+                    f'<form class="inline" method="post" action="/targets/{url_name}/cancel-one" '
+                    f"onsubmit=\"return confirm('Cancel ONE attendee\\'s booking for {name}, leaving the rest?')\">"
+                    f'<button class="danger">{ICON_X}cancel one</button></form>'
+                )
+                if people > 1
+                else ""
+            )
+            action = cancel_all + cancel_one
         else:
             action = (
                 f'<form class="inline" method="post" action="/targets/{url_name}/mark-booked">'
@@ -809,6 +820,57 @@ def cancel_booking(name: str) -> RedirectResponse:
         save_status(status)
     except Exception as exc:
         log.error("Failed to cancel booking for '%s': %s", name, exc)
+
+    return RedirectResponse("/status", status_code=HTTP_303_SEE_OTHER)
+
+
+@app.post("/targets/{name}/cancel-one")
+def cancel_one_booking(name: str) -> RedirectResponse:
+    """Cancel exactly one attendee's booking for a multi-attendee target,
+    leaving the rest - unlike /cancel, which cancels every real booking for
+    the session. Whichever booking_id Better's slot listing happens to
+    surface first is the one that goes; there is no way to pick a specific
+    attendee, since Better's API gives no identifying detail beyond the id
+    itself."""
+    status = load_status()
+    entry = status.get(name)
+    targets = load_config().get("targets", [])
+    target = next((t for t in targets if t["name"] == name), None)
+
+    if entry is None or target is None or entry.get("status") not in SECURED_STATUSES:
+        return RedirectResponse("/status", status_code=HTTP_303_SEE_OTHER)
+
+    try:
+        session_date = date.fromisoformat(entry["session_date"])
+        settings = Settings()
+        with BetterAPI() as api:
+            api.login(settings.better_username, settings.better_password)
+            slots = api.get_slots(target["venue_slug"], target["activity_slug"], session_date)
+            slot = next((s for s in slots if s.starts_at == target["target_time"] and s.booking_id), None)
+            if slot is None or slot.booking_id is None:
+                raise BetterAPIError(404, "No booking found for this session - may already be cancelled")
+            api.cancel_booking(slot.booking_id)
+            # Re-check for real rather than just decrementing a local count -
+            # the only way to know how many attendees are actually still
+            # booked is to ask Better again.
+            slots = api.get_slots(target["venue_slug"], target["activity_slug"], session_date)
+            remaining = next((s for s in slots if s.starts_at == target["target_time"] and s.booking_id), None)
+        if remaining is not None and remaining.booking_id is not None:
+            status[name] = {
+                **entry,
+                "detail": f"{entry.get('detail', '')} - cancelled one booking ({slot.booking_id}), at least one remains",
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+        else:
+            status[name] = {
+                **entry,
+                "status": "cancelled",
+                "detail": f"cancelled from web UI (last remaining booking: {slot.booking_id})",
+                "ran_at": datetime.now(UTC).isoformat(),
+            }
+        save_status(status)
+    except Exception as exc:
+        log.error("Failed to cancel one booking for '%s': %s", name, exc)
 
     return RedirectResponse("/status", status_code=HTTP_303_SEE_OTHER)
 
