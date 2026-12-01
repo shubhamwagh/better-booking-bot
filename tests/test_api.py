@@ -267,6 +267,72 @@ def test_cart_add_returns_newly_added_item_not_first_in_basket():
 
 
 @respx.mock
+def test_cart_add_falls_back_to_real_basket_when_response_is_stale():
+    """Real bug (N>=3 attendees): rapid repeated adds can get a response
+    whose own items list hasn't caught up to the true server state yet -
+    the "highest id in this response" is one we already claimed. Must poll
+    the real basket instead of silently handing back a duplicate."""
+    respx.get(f"{BASE}/auth/user").mock(return_value=httpx.Response(200, json={"data": {"membership_user": {"id": 1}}}))
+    respx.post(f"{BASE}/activities/cart/add").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": {"items": [{"id": 55, "name": "x", "price": {"raw": 600}}]}}),
+            # Stale: still shows id 55 as the newest, even though 55 is
+            # already claimed from the first call.
+            httpx.Response(200, json={"data": {"items": [{"id": 55, "name": "x", "price": {"raw": 600}}]}}),
+        ]
+    )
+    respx.get(f"{BASE}/activities/cart").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "items": [
+                        {"id": 55, "name": "x", "price": {"raw": 600}},
+                        {"id": 56, "name": "x", "price": {"raw": 600}},
+                    ]
+                }
+            },
+        )
+    )
+    api = BetterAPI()
+    api.fetch_membership_user_id()
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+
+    first = api.cart_add(slot, occ)
+    second = api.cart_add(slot, occ)
+
+    assert first.cart_item_id == 55
+    assert second.cart_item_id == 56
+    api.close()
+
+
+@respx.mock
+def test_cart_add_raises_if_fallback_never_finds_a_new_item():
+    """A stuck/never-resolving stale response must fail loudly, not
+    silently return a duplicate claim."""
+    respx.get(f"{BASE}/auth/user").mock(return_value=httpx.Response(200, json={"data": {"membership_user": {"id": 1}}}))
+    respx.post(f"{BASE}/activities/cart/add").mock(
+        side_effect=[
+            httpx.Response(200, json={"data": {"items": [{"id": 55, "name": "x", "price": {"raw": 600}}]}}),
+            httpx.Response(200, json={"data": {"items": [{"id": 55, "name": "x", "price": {"raw": 600}}]}}),
+        ]
+    )
+    respx.get(f"{BASE}/activities/cart").mock(
+        return_value=httpx.Response(200, json={"data": {"items": [{"id": 55, "name": "x", "price": {"raw": 600}}]}})
+    )
+    api = BetterAPI()
+    api.fetch_membership_user_id()
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+
+    api.cart_add(slot, occ)
+    with patch("better_bot.api.time.sleep"), pytest.raises(BetterAPIError, match="never resolved"):
+        api.cart_add(slot, occ)
+    api.close()
+
+
+@respx.mock
 def test_cart_add_without_membership_raises():
     api = BetterAPI()
     slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=2, composite_key="ck")
