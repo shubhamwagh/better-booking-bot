@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import statistics
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
@@ -107,6 +108,10 @@ class BetterAPI:
         )
         self._token: str | None = None
         self.membership_user_id: int | None = None
+        # Shared across concurrent strike workers (same BetterAPI instance,
+        # multiple threads) - needs its own lock, separate from anything else.
+        self._seen_cart_item_ids: set[int] = set()
+        self._seen_cart_item_ids_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Auth
@@ -235,13 +240,39 @@ class BetterAPI:
         # The response lists the WHOLE basket, not just what this call added -
         # items[0] silently returned a pre-existing item once the basket held
         # more than one (confirmed live). ids are assigned sequentially, so the
-        # just-added item is always the highest one in the response.
+        # just-added item is normally the highest one in the response - except
+        # under rapid repeated calls (N>=3 attendees), where the response can
+        # lag the true server state and "the highest id in THIS response" is
+        # actually one we've already claimed. Detect that and fall back to
+        # polling the real basket until a genuinely unseen id shows up, rather
+        # than silently handing back a duplicate.
         item = max(items, key=lambda i: i["id"])
+        with self._seen_cart_item_ids_lock:
+            already_seen = item["id"] in self._seen_cart_item_ids
+        if already_seen:
+            item = self._find_unseen_cart_item(fallback=item)
+        with self._seen_cart_item_ids_lock:
+            self._seen_cart_item_ids.add(item["id"])
         return CartItem(
             cart_item_id=item["id"],
             name=item["name"],
             price_pence=item["price"]["raw"],
         )
+
+    def _find_unseen_cart_item(
+        self, fallback: dict[str, Any], attempts: int = 5, delay_s: float = 0.3
+    ) -> dict[str, Any]:
+        for _ in range(attempts):
+            time.sleep(delay_s)
+            basket_items = self.get_cart().get("items", [])
+            with self._seen_cart_item_ids_lock:
+                unseen = [i for i in basket_items if i["id"] not in self._seen_cart_item_ids]
+            if unseen:
+                return max(unseen, key=lambda i: i["id"])
+        # Every poll still only showed already-claimed ids - genuinely stuck,
+        # not just slow. Returning the stale id would silently duplicate a
+        # claim; better to fail loudly so the caller can retry or give up.
+        raise BetterAPIError(200, f"cart_add response never resolved to a new item (last seen: {fallback['id']})")
 
     def cart_remove(self, cart_item_id: int) -> None:
         if self.membership_user_id is None:
