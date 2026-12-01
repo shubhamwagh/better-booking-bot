@@ -100,6 +100,18 @@ def test_record_and_load_status(tmp_path: Path, monkeypatch):
     assert data["My Target"]["detail"] == "ref-123"
 
 
+def test_record_status_sets_people_remaining_for_secured_status(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.yaml"))
+    record_status("My Target", "booked", date(2026, 8, 17), "19:30", people=3)
+    assert load_status()["My Target"]["people_remaining"] == 3
+
+
+def test_record_status_omits_people_remaining_for_unsecured_status(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.yaml"))
+    record_status("My Target", "failed", date(2026, 8, 17), "19:30", people=3)
+    assert "people_remaining" not in load_status()["My Target"]
+
+
 def test_already_secured_true_for_matching_booked_session(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.yaml"))
     record_status("My Target", "booked_manually", date(2026, 8, 17), "19:30")

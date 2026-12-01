@@ -38,7 +38,14 @@ def _config(tmp_path: Path, monkeypatch):
     return cfg
 
 
-def _record(name: str, status: str, session_date: date, target_time: str = "19:30", detail: str = ""):
+def _record(
+    name: str,
+    status: str,
+    session_date: date,
+    target_time: str = "19:30",
+    detail: str = "",
+    people_remaining: int | None = None,
+):
     data = load_status()
     data[name] = {
         "status": status,
@@ -47,6 +54,8 @@ def _record(name: str, status: str, session_date: date, target_time: str = "19:3
         "detail": detail,
         "ran_at": "2026-08-01T00:00:00+00:00",
     }
+    if people_remaining is not None:
+        data[name]["people_remaining"] = people_remaining
     save_status(data)
 
 
@@ -63,13 +72,13 @@ class TestStatusPageAction:
     def test_booked_session_still_upcoming_shows_cancel_not_mark_booked(self):
         _record("My Target", "booked", date.today() + timedelta(days=5))
         r = client.get("/status")
-        assert "cancel booking" in r.text
+        assert "cancel all" in r.text
         assert "mark booked" not in r.text
 
     def test_booked_session_today_shows_cancel(self):
         _record("My Target", "booked", date.today())
         r = client.get("/status")
-        assert "cancel booking" in r.text
+        assert "cancel all" in r.text
         assert "mark booked" not in r.text
 
     def test_booked_session_in_past_shows_mark_booked_again(self):
@@ -80,23 +89,42 @@ class TestStatusPageAction:
         _record("My Target", "booked", date.today() - timedelta(days=1))
         r = client.get("/status")
         assert "mark booked" in r.text
-        assert "cancel booking" not in r.text
+        assert "cancel all" not in r.text
 
     def test_booked_manually_upcoming_shows_cancel(self):
         _record("My Target", "booked_manually", date.today() + timedelta(days=1))
         r = client.get("/status")
-        assert "cancel booking" in r.text
+        assert "cancel all" in r.text
 
     def test_failed_status_shows_mark_booked(self):
         _record("My Target", "failed", date.today() + timedelta(days=5))
         r = client.get("/status")
         assert "mark booked" in r.text
-        assert "cancel booking" not in r.text
+        assert "cancel all" not in r.text
 
     def test_no_entry_shows_mark_booked(self):
         r = client.get("/status")
         assert "not run yet" in r.text
         assert "mark booked" in r.text
+
+    def test_multi_attendee_target_shows_one_row_per_attendee(self):
+        config = load_config()
+        config["targets"][0]["people"] = 3
+        save_config(config)
+        _record("My Target", "booked", date.today() + timedelta(days=5), people_remaining=3)
+        r = client.get("/status")
+        assert "attendee 1/3" in r.text
+        assert "attendee 2/3" in r.text
+        assert "attendee 3/3" in r.text
+        assert r.text.count('action="/targets/My%20Target/cancel-one"') == 3
+        assert r.text.count('action="/targets/My%20Target/cancel"') == 1
+
+    def test_single_attendee_target_shows_one_plain_row(self):
+        _record("My Target", "booked", date.today() + timedelta(days=5), people_remaining=1)
+        r = client.get("/status")
+        assert "attendee" not in r.text
+        assert "cancel all" in r.text
+        assert 'action="/targets/My%20Target/cancel-one"' not in r.text
 
 
 # ------------------------------------------------------------------
@@ -151,6 +179,7 @@ class TestCancelRoute:
         entry = load_status()["My Target"]
         assert entry["status"] == "cancelled"
         assert entry["session_date"] == session_date.isoformat()
+        assert entry["people_remaining"] == 0
 
     def test_multi_attendee_target_cancels_every_real_booking(self):
         """Real behaviour: Better's slot listing only ever surfaces ONE of
@@ -232,6 +261,7 @@ class TestCancelOneRoute:
         entry = load_status()["My Target"]
         assert entry["status"] == "booked"  # not fully cancelled - others remain
         assert "1001" in entry["detail"]
+        assert entry["people_remaining"] == 2
 
     def test_cancels_last_booking_and_flips_to_cancelled(self):
         session_date = date.today() + timedelta(days=5)
@@ -250,6 +280,7 @@ class TestCancelOneRoute:
         entry = load_status()["My Target"]
         assert entry["status"] == "cancelled"
         assert "1001" in entry["detail"]
+        assert entry["people_remaining"] == 0
 
     def test_no_booking_found_leaves_status_untouched(self):
         session_date = date.today() + timedelta(days=5)

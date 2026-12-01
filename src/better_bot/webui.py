@@ -394,22 +394,31 @@ def _status_page(targets: list[dict], status: dict) -> str:
             result = f'<span class="history-status {key}"{title}>{icon}{label}</span>'
             when = html.escape(_relative_time(entry.get("ran_at", "")))
         if secured_for_this_session:
+            remaining = max(int(entry.get("people_remaining", t.get("people", 1))), 1)
             cancel_all = (
                 f'<form class="inline" method="post" action="/targets/{url_name}/cancel" '
-                f"onsubmit=\"return confirm('Cancel the real booking for {name}?')\">"
-                f'<button class="danger">{ICON_X}cancel booking</button></form>'
+                f"onsubmit=\"return confirm('Cancel all {remaining} booking(s) for {name}?')\">"
+                f'<button class="danger">{ICON_X}cancel all</button></form>'
             )
-            people = t.get("people", 1)
-            cancel_one = (
-                (
-                    f'<form class="inline" method="post" action="/targets/{url_name}/cancel-one" '
-                    f"onsubmit=\"return confirm('Cancel ONE attendee\\'s booking for {name}, leaving the rest?')\">"
-                    f'<button class="danger">{ICON_X}cancel one</button></form>'
-                )
-                if people > 1
-                else ""
-            )
-            action = cancel_all + cancel_one
+            if remaining > 1:
+                for i in range(1, remaining + 1):
+                    cancel_one = (
+                        f'<form class="inline" method="post" action="/targets/{url_name}/cancel-one" '
+                        f"onsubmit=\"return confirm('Cancel attendee {i} of {remaining} for {name}?')\">"
+                        f'<button class="danger">{ICON_X}cancel</button></form>'
+                    )
+                    label = f'<span class="muted">attendee {i}/{remaining}</span> '
+                    if i == 1:
+                        rows.append(
+                            f'<tr><td rowspan="{remaining}">{name}</td>'
+                            f'<td rowspan="{remaining}">{result}</td>'
+                            f'<td rowspan="{remaining}">{when}</td>'
+                            f'<td class="actions">{label}{cancel_one}{cancel_all}</td></tr>'
+                        )
+                    else:
+                        rows.append(f'<tr><td class="actions">{label}{cancel_one}</td></tr>')
+                continue
+            action = cancel_all
         else:
             action = (
                 f'<form class="inline" method="post" action="/targets/{url_name}/mark-booked">'
@@ -774,6 +783,7 @@ def mark_booked(name: str) -> RedirectResponse:
             "target_time": target["target_time"],
             "detail": "",
             "ran_at": datetime.now(UTC).isoformat(),
+            "people_remaining": target.get("people", 1),
         }
         save_status(status)
     return RedirectResponse("/status", status_code=HTTP_303_SEE_OTHER)
@@ -792,12 +802,8 @@ def cancel_booking(name: str) -> RedirectResponse:
     try:
         session_date = date.fromisoformat(entry["session_date"])
         settings = Settings()
-        # Better's own slot listing only ever surfaces ONE of our bookings for
-        # a given session at a time - a multi-attendee target (people > 1)
-        # holds several real, distinct bookings, and cancelling the one
-        # shown reveals the next. Loop until the slot genuinely shows no
-        # booking_id left, capped at `people` iterations (plus one spare) so
-        # a real API fault can't spin forever instead of surfacing an error.
+        # loop to cancel each real booking in turn - Better's slot listing only
+        # ever surfaces one booking_id at a time, revealing the next after each cancel
         people = int(target.get("people", 1))
         cancelled_ids: list[str] = []
         with BetterAPI() as api:
@@ -816,8 +822,10 @@ def cancel_booking(name: str) -> RedirectResponse:
             "status": "cancelled",
             "detail": f"cancelled from web UI ({len(cancelled_ids)} booking(s): {', '.join(cancelled_ids)})",
             "ran_at": datetime.now(UTC).isoformat(),
+            "people_remaining": 0,
         }
         save_status(status)
+        log.info("Cancelled %d booking(s) for '%s': %s", len(cancelled_ids), name, ", ".join(cancelled_ids))
     except Exception as exc:
         log.error("Failed to cancel booking for '%s': %s", name, exc)
 
@@ -826,12 +834,8 @@ def cancel_booking(name: str) -> RedirectResponse:
 
 @app.post("/targets/{name}/cancel-one")
 def cancel_one_booking(name: str) -> RedirectResponse:
-    """Cancel exactly one attendee's booking for a multi-attendee target,
-    leaving the rest - unlike /cancel, which cancels every real booking for
-    the session. Whichever booking_id Better's slot listing happens to
-    surface first is the one that goes; there is no way to pick a specific
-    attendee, since Better's API gives no identifying detail beyond the id
-    itself."""
+    """Cancel one attendee's booking, leaving the rest - whichever booking_id
+    Better's slot listing happens to surface first."""
     status = load_status()
     entry = status.get(name)
     targets = load_config().get("targets", [])
@@ -850,16 +854,16 @@ def cancel_one_booking(name: str) -> RedirectResponse:
             if slot is None or slot.booking_id is None:
                 raise BetterAPIError(404, "No booking found for this session - may already be cancelled")
             api.cancel_booking(slot.booking_id)
-            # Re-check for real rather than just decrementing a local count -
-            # the only way to know how many attendees are actually still
-            # booked is to ask Better again.
             slots = api.get_slots(target["venue_slug"], target["activity_slug"], session_date)
             remaining = next((s for s in slots if s.starts_at == target["target_time"] and s.booking_id), None)
+        people_before = int(entry.get("people_remaining", target.get("people", 1)))
+        people_after = max(people_before - 1, 0)
         if remaining is not None and remaining.booking_id is not None:
             status[name] = {
                 **entry,
                 "detail": f"{entry.get('detail', '')} - cancelled one booking ({slot.booking_id}), at least one remains",
                 "ran_at": datetime.now(UTC).isoformat(),
+                "people_remaining": people_after,
             }
         else:
             status[name] = {
@@ -867,8 +871,10 @@ def cancel_one_booking(name: str) -> RedirectResponse:
                 "status": "cancelled",
                 "detail": f"cancelled from web UI (last remaining booking: {slot.booking_id})",
                 "ran_at": datetime.now(UTC).isoformat(),
+                "people_remaining": 0,
             }
         save_status(status)
+        log.info("Cancelled one booking (%s) for '%s' - %d attendee(s) remain", slot.booking_id, name, people_after)
     except Exception as exc:
         log.error("Failed to cancel one booking for '%s': %s", name, exc)
 
