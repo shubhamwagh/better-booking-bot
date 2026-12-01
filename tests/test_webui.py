@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from better_bot.api import BetterAPIError, Slot
-from better_bot.webui import SECURED_STATUSES, app, load_status, save_status
+from better_bot.webui import SECURED_STATUSES, app, load_config, load_status, save_config, save_status
 
 client = TestClient(app)
 
@@ -137,7 +137,10 @@ class TestCancelRoute:
         api = MagicMock()
         api.__enter__.return_value = api
         api.__exit__.return_value = False
-        api.get_slots.return_value = [_make_slot("19:30", "BOOK", booking_id=9200576)]
+        api.get_slots.side_effect = [
+            [_make_slot("19:30", "BOOK", booking_id=9200576)],
+            [_make_slot("19:30", "BOOK", booking_id=None)],  # nothing left after cancelling
+        ]
 
         with patch("better_bot.webui.BetterAPI", return_value=api):
             r = client.post("/targets/My%20Target/cancel", follow_redirects=False)
@@ -148,6 +151,34 @@ class TestCancelRoute:
         entry = load_status()["My Target"]
         assert entry["status"] == "cancelled"
         assert entry["session_date"] == session_date.isoformat()
+
+    def test_multi_attendee_target_cancels_every_real_booking(self):
+        """Real behaviour: Better's slot listing only ever surfaces ONE of
+        our bookings at a time - cancelling it reveals the next. A people=3
+        target holds 3 distinct real bookings, not one."""
+        session_date = date.today() + timedelta(days=5)
+        _record("My Target", "booked", session_date, detail="https://booking-confirmed/1")
+        config = load_config()
+        config["targets"][0]["people"] = 3
+        save_config(config)
+        api = MagicMock()
+        api.__enter__.return_value = api
+        api.__exit__.return_value = False
+        api.get_slots.side_effect = [
+            [_make_slot("19:30", "BOOK", booking_id=1001)],
+            [_make_slot("19:30", "BOOK", booking_id=1002)],
+            [_make_slot("19:30", "BOOK", booking_id=1003)],
+            [_make_slot("19:30", "BOOK", booking_id=None)],
+        ]
+
+        with patch("better_bot.webui.BetterAPI", return_value=api):
+            client.post("/targets/My%20Target/cancel", follow_redirects=False)
+
+        assert api.cancel_booking.call_count == 3
+        assert [c.args[0] for c in api.cancel_booking.call_args_list] == [1001, 1002, 1003]
+        entry = load_status()["My Target"]
+        assert entry["status"] == "cancelled"
+        assert "1001" in entry["detail"] and "1002" in entry["detail"] and "1003" in entry["detail"]
 
     def test_no_matching_slot_leaves_status_untouched(self):
         session_date = date.today() + timedelta(days=5)
