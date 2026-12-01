@@ -111,7 +111,9 @@ def load_status() -> dict:
         return {}
 
 
-def record_status(name: str, status: str, session_date: date, target_time: str, detail: str = "") -> None:
+def record_status(
+    name: str, status: str, session_date: date, target_time: str, detail: str = "", people: int = 1
+) -> None:
     path = status_path()
     data = load_status()
     data[name] = {
@@ -121,6 +123,10 @@ def record_status(name: str, status: str, session_date: date, target_time: str, 
         "detail": detail,
         "ran_at": datetime.now(UTC).isoformat(),
     }
+    if status in SECURED_STATUSES:
+        # only place that tracks the real attendee count - Better's slot API
+        # surfaces one booking_id at a time, not all of them
+        data[name]["people_remaining"] = people
     path.write_text(json.dumps(data, indent=2))
 
 
@@ -398,7 +404,7 @@ def _finish_checkout(
             priority="high",
             click=ref,
         )
-        record_status(name, "booked", session_date, target_time, detail=ref)
+        record_status(name, "booked", session_date, target_time, detail=ref, people=target.get("people", 1))
     except PaymentAmbiguousError as exc:
         # A real incident: two separate failures here, each after Pay had
         # already been clicked, were each treated as an ordinary miss and
@@ -424,7 +430,14 @@ def _finish_checkout(
                 tags="tada",
                 priority="high",
             )
-            record_status(name, "booked", session_date, target_time, detail=f"booking_id={booking_id} (recovered)")
+            record_status(
+                name,
+                "booked",
+                session_date,
+                target_time,
+                detail=f"booking_id={booking_id} (recovered)",
+                people=target.get("people", 1),
+            )
             return
 
         log.error(f"{name}: PAYMENT AMBIGUOUS, not retrying automatically: {exc}")
