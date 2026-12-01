@@ -18,6 +18,7 @@ import os
 import re
 import time
 from datetime import UTC, date, datetime, timedelta
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import quote
 
@@ -223,8 +224,9 @@ def save_status(data: dict) -> None:
 
 
 def _log_path() -> Path:
-    """Mirrors better_bot.bot.log_path()/better_bot.daemon.log_path() - the daemon
-    writes here, this just reads it, so LOG_PATH must resolve the same in both."""
+    """Mirrors better_bot.bot.log_path()/better_bot.daemon.log_path() - both
+    processes write here and the Logs tab reads it, so LOG_PATH must resolve
+    the same everywhere."""
     override = os.getenv("LOG_PATH")
     if override:
         return Path(override)
@@ -896,7 +898,16 @@ def main() -> None:
     if args.config:
         os.environ["CONFIG_PATH"] = args.config
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s - %(message)s")
+    path = _log_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s - %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            RotatingFileHandler(path, maxBytes=2_000_000, backupCount=3),
+        ],
+    )
     uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")))
 
 
