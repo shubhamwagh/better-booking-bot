@@ -519,20 +519,37 @@ def test_strike_releases_duplicate_cart_items():
 # ------------------------------------------------------------------
 
 
-def test_add_extra_attendees_adds_people_minus_one_more_tickets():
+def test_add_extra_attendees_adds_people_minus_one_more_tickets_then_reads_real_basket():
+    """Real behaviour, confirmed live: Better's cart collapses repeat adds
+    at the same price tier into one row with an incrementing quantity,
+    rather than a new row per ticket - so the only trustworthy result is
+    whatever get_cart_items() reports after all the adds are done."""
     api = MagicMock()
-    api.cart_add.side_effect = [
-        CartItem(cart_item_id=2, name="Pickleball", price_pence=420),
-        CartItem(cart_item_id=3, name="Pickleball", price_pence=420),
+    api.build_cart_payload.return_value = {"items": [{"id": "s1"}]}
+    api.get_cart_items.return_value = [
+        CartItem(cart_item_id=1, name="Pickleball", price_pence=315, quantity=1),
+        CartItem(cart_item_id=2, name="Pickleball", price_pence=450, quantity=2),
     ]
-    first = CartItem(cart_item_id=1, name="Pickleball", price_pence=420)
+    first = CartItem(cart_item_id=1, name="Pickleball", price_pence=315)
     slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
     occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
 
     items = _add_extra_attendees(api, slot, occ, people=3, first_item=first)
 
-    assert [i.cart_item_id for i in items] == [1, 2, 3]
-    assert api.cart_add.call_count == 2
+    assert api.cart_add_more.call_count == 2
+    assert items == api.get_cart_items.return_value
+
+
+def test_add_extra_attendees_raises_if_first_ticket_vanished_from_basket():
+    api = MagicMock()
+    api.build_cart_payload.return_value = {"items": [{"id": "s1"}]}
+    api.get_cart_items.return_value = [CartItem(cart_item_id=99, name="x", price_pence=450, quantity=2)]
+    first = CartItem(cart_item_id=1, name="Pickleball", price_pence=315)
+    slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=3, composite_key="ck")
+    occ = OccurrenceDetails(ticket_id="t1", pricing_option_id=3)
+
+    with pytest.raises(BetterAPIError, match="missing from basket"):
+        _add_extra_attendees(api, slot, occ, people=2, first_item=first)
 
 
 def test_add_extra_attendees_with_people_one_adds_nothing():
@@ -544,7 +561,8 @@ def test_add_extra_attendees_with_people_one_adds_nothing():
     items = _add_extra_attendees(api, slot, occ, people=1, first_item=first)
 
     assert items == [first]
-    api.cart_add.assert_not_called()
+    api.cart_add_more.assert_not_called()
+    api.get_cart_items.assert_not_called()
 
 
 def test_remove_cart_items_removes_every_item_even_if_one_fails():

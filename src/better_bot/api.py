@@ -49,6 +49,7 @@ class CartItem(BaseModel):
     cart_item_id: int
     name: str
     price_pence: int
+    quantity: int = 1
 
 
 class Venue(BaseModel):
@@ -288,6 +289,35 @@ class BetterAPI:
 
     def get_cart(self) -> dict[str, Any]:
         return self._get("/activities/cart")["data"]
+
+    def get_cart_items(self) -> list[CartItem]:
+        """The real, authoritative basket state, one CartItem per actual row.
+
+        Use this (not cart_add_prepared's return value) whenever more than
+        one ticket for the same slot has been added - confirmed live that
+        Better's cart does NOT create a new row per ticket. It creates one
+        row per price tier (the 1st ticket is priced differently from every
+        ticket after it) and increments that row's `quantity` for repeats at
+        the same tier, instead of adding a new row. Trying to track "the id
+        I just got" per add call is the wrong model entirely once pricing
+        plateaus - only the final real basket state is trustworthy.
+        """
+        return [
+            CartItem(
+                cart_item_id=item["id"],
+                name=item["name"],
+                price_pence=item["price"]["raw"],
+                quantity=item.get("quantity", 1),
+            )
+            for item in self.get_cart().get("items", [])
+        ]
+
+    def cart_add_more(self, payload: dict[str, Any]) -> None:
+        """Add one more ticket for an already-won slot, without trying to
+        interpret which row it landed on - see get_cart_items() docstring
+        for why that question doesn't have a meaningful per-call answer
+        once two tickets share the same price tier."""
+        self._post("/activities/cart/add", payload)
 
     # ------------------------------------------------------------------
     # Cancellation

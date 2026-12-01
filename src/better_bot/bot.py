@@ -276,11 +276,25 @@ def _add_extra_attendees(
     """Add (people - 1) more tickets for the same slot, confirmed live that
     Better's cart accepts this under one account. Not time-critical - only
     called after the first ticket is already secured - so plain sequential
-    calls are fine; no concurrency to race here."""
-    items = [first_item]
+    calls are fine; no concurrency to race here.
+
+    Confirmed live: Better's cart does not create a new row per ticket - it
+    creates one row per price tier (the 1st ticket is priced differently
+    from every ticket after it) and increments that row's `quantity` for
+    repeats at the same tier. So "what id did this specific add call just
+    get" has no reliable per-call answer once two tickets land on the same
+    tier - only re-reading the real basket afterward does. first_item is
+    only used to confirm it's genuinely still there once we re-read.
+    """
+    if people <= 1:
+        return [first_item]
+    payload = api.build_cart_payload(slot, occurrence)
     for _ in range(people - 1):
-        items.append(api.cart_add(slot, occurrence))
-    return items
+        api.cart_add_more(payload)
+    cart_items = api.get_cart_items()
+    if not any(i.cart_item_id == first_item.cart_item_id for i in cart_items):
+        raise BetterAPIError(200, f"First ticket {first_item.cart_item_id} missing from basket after adding more")
+    return cart_items
 
 
 def _remove_cart_items(api: BetterAPI, items: list[CartItem]) -> None:
@@ -358,10 +372,10 @@ def _finish_checkout(
     """
     name = target["name"]
     target_time = target["target_time"]
-    total_pence = sum(i.price_pence for i in cart_items)
+    total_pence = sum(i.price_pence * i.quantity for i in cart_items)
 
     for item in cart_items:
-        log.info(f"Added to cart: {item.name}  £{item.price_pence / 100:.2f}")
+        log.info(f"Added to cart: {item.name}  £{item.price_pence / 100:.2f} x{item.quantity}")
 
     try:
         if warmer is not None:

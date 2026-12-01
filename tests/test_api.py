@@ -333,6 +333,40 @@ def test_cart_add_raises_if_fallback_never_finds_a_new_item():
 
 
 @respx.mock
+def test_get_cart_items_parses_quantity_from_real_basket():
+    """Real behaviour: repeat adds at the same price tier collapse into one
+    row with an incrementing quantity, not a new row per ticket."""
+    respx.get(f"{BASE}/activities/cart").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "data": {
+                    "items": [
+                        {"id": 1, "name": "Pickleball", "price": {"raw": 315}, "quantity": 1},
+                        {"id": 2, "name": "Pickleball", "price": {"raw": 450}, "quantity": 2},
+                    ]
+                }
+            },
+        )
+    )
+    api = BetterAPI()
+    items = api.get_cart_items()
+    assert [(i.cart_item_id, i.quantity) for i in items] == [(1, 1), (2, 2)]
+    api.close()
+
+
+@respx.mock
+def test_cart_add_more_posts_without_trying_to_interpret_the_response():
+    route = respx.post(f"{BASE}/activities/cart/add").mock(
+        return_value=httpx.Response(200, json={"data": {"items": [{"id": 1, "name": "x", "price": {"raw": 100}}]}})
+    )
+    api = BetterAPI()
+    api.cart_add_more({"items": [{"id": "s1"}]})
+    assert route.called
+    api.close()
+
+
+@respx.mock
 def test_cart_add_without_membership_raises():
     api = BetterAPI()
     slot = Slot(id="s1", starts_at="19:30", status="BOOK", spaces=2, composite_key="ck")
